@@ -1,0 +1,20 @@
+# Ansible artifacts
+*.retry
+.ansible/
+
+# Python / virtualenv
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Local inventories and secrets
+inventories/local/
+*.vault
+.vault_pass
+
+# Editor / OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
