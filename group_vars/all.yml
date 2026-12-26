@@ -1,0 +1,14 @@
+---
+disk_warn_percent: 80
+mem_warn_percent: 85
+tls_warn_days: 30
+log_retention_days: 14
+
+# Keep false by default so cleanup runs report candidates without deleting files.
+apply_cleanup: false
+
+log_cleanup_paths: []
+tls_cert_paths: []
+
+backup_paths: []
+backup_dest: /var/backups/config
