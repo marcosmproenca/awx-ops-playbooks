@@ -1,0 +1,48 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install ansible-core and PyYAML
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install ansible-core pyyaml
+
+      - name: Validate YAML files
+        run: |
+          python -c "
+          import pathlib, sys, yaml
+          files = sorted(
+              p for p in pathlib.Path('.').rglob('*')
+              if p.suffix in {'.yml', '.yaml'} and '.git' not in p.parts
+          )
+          for path in files:
+              yaml.safe_load(path.read_text(encoding='utf-8'))
+              print(f'OK: {path}')
+          if not files:
+              sys.exit('No YAML files found')
+          "
+
+      - name: Run ansible-playbook syntax checks
+        run: |
+          for pb in \
+            playbooks/healthcheck.yml \
+            playbooks/tls_expiry_check.yml \
+            playbooks/log_cleanup.yml \
+            playbooks/config_backup.yml; do
+            ansible-playbook --syntax-check -i inventories/example/hosts.ini "$pb"
+          done
