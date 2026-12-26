@@ -1,0 +1,87 @@
+---
+- name: Check TLS certificate expiration dates
+  hosts: web_servers
+  gather_facts: true
+  vars:
+    cert_paths: "{{ tls_cert_paths | default([]) }}"
+    warn_days: "{{ tls_warn_days | default(30) | int }}"
+  tasks:
+    - name: Report when no certificate paths are configured
+      ansible.builtin.debug:
+        msg: "No tls_cert_paths configured; skipping certificate checks."
+      when: cert_paths | length == 0
+
+    - name: Validate certificate path extensions
+      ansible.builtin.assert:
+        that:
+          - item is match('.*\.(pem|crt)$')
+        fail_msg: "Certificate path must end in .pem or .crt: {{ item }}"
+      loop: "{{ cert_paths }}"
+      when: cert_paths | length > 0
+
+    - name: Stat configured certificate files
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop: "{{ cert_paths }}"
+      register: tls_cert_stats
+      when: cert_paths | length > 0
+
+    - name: Read certificate enddate with openssl
+      ansible.builtin.command:
+        argv:
+          - openssl
+          - x509
+          - -enddate
+          - -noout
+          - -in
+          - "{{ item.item }}"
+      loop: "{{ tls_cert_stats.results | default([]) }}"
+      when:
+        - cert_paths | length > 0
+        - item.stat.exists | default(false)
+      register: tls_cert_enddates
+      changed_when: false
+      check_mode: false
+
+    - name: Initialize certificate expiry report
+      ansible.builtin.set_fact:
+        tls_expiry_report: []
+      when: cert_paths | length > 0
+
+    - name: Build certificate expiry report
+      ansible.builtin.set_fact:
+        tls_expiry_report: >-
+          {{
+            tls_expiry_report + [{
+              'path': item.item.item,
+              'not_after': raw_date,
+              'days_remaining': days_left | int,
+              'warn': (days_left | int) < (warn_days | int)
+            }]
+          }}
+      vars:
+        now_epoch: "{{ ansible_facts['date_time']['epoch'] | int }}"
+        raw_date: "{{ item.stdout.split('=', 1)[1] | trim }}"
+        end_epoch: "{{ ((raw_date | to_datetime('%b %d %H:%M:%S %Y %Z')) - ('1970-01-01 00:00:00' | to_datetime)).total_seconds() | int }}"
+        days_left: "{{ (((end_epoch | int) - (now_epoch | int)) / 86400) | int }}"
+      loop: "{{ tls_cert_enddates.results | default([]) }}"
+      loop_control:
+        label: "{{ item.item.item | default('skipped') }}"
+      when:
+        - cert_paths | length > 0
+        - not (item.skipped | default(false))
+        - (item.stdout | default('')) is search('notAfter=')
+
+    - name: Report missing certificate files
+      ansible.builtin.debug:
+        msg: "WARNING: certificate file not found: {{ item.item }}"
+      loop: "{{ tls_cert_stats.results | default([]) }}"
+      when:
+        - cert_paths | length > 0
+        - not (item.stat.exists | default(false))
+
+    - name: Print certificate expiry status
+      ansible.builtin.debug:
+        msg: "{{ ('WARNING: ' if item.warn else 'OK: ') ~ item.path ~ ' expires in ' ~ (item.days_remaining | string) ~ ' days (' ~ item.not_after ~ ')' }}"
+      loop: "{{ tls_expiry_report | default([]) }}"
+      when: cert_paths | length > 0
