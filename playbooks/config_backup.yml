@@ -1,0 +1,61 @@
+---
+- name: Create timestamped config backup archive with SHA-256 checksum
+  hosts: linux
+  gather_facts: true
+  vars:
+    paths_to_backup: "{{ backup_paths | default([]) }}"
+    destination_dir: "{{ backup_dest | default('/var/backups/config') }}"
+  tasks:
+    - name: Report when no backup paths are configured
+      ansible.builtin.debug:
+        msg: "No backup_paths configured; skipping backup."
+      when: paths_to_backup | length == 0
+
+    - name: Compute archive paths for this run
+      ansible.builtin.set_fact:
+        backup_stamp: "{{ ansible_facts['date_time']['iso8601_basic_short'] }}"
+        backup_archive: "{{ destination_dir }}/{{ inventory_hostname }}-config-{{ ansible_facts['date_time']['iso8601_basic_short'] }}.tar.gz"
+        backup_checksum: "{{ destination_dir }}/{{ inventory_hostname }}-config-{{ ansible_facts['date_time']['iso8601_basic_short'] }}.tar.gz.sha256"
+      when: paths_to_backup | length > 0
+
+    - name: Ensure backup destination directory exists
+      ansible.builtin.file:
+        path: "{{ destination_dir }}"
+        state: directory
+        mode: "0750"
+      when: paths_to_backup | length > 0
+
+    - name: Create tar.gz archive of configured paths
+      ansible.builtin.command:
+        argv: "{{ ['tar', '-czf', backup_archive] + paths_to_backup }}"
+      when:
+        - paths_to_backup | length > 0
+        - not ansible_check_mode
+      changed_when: true
+
+    - name: Calculate archive SHA-256 checksum
+      ansible.builtin.stat:
+        path: "{{ backup_archive }}"
+        checksum_algorithm: sha256
+      register: backup_archive_stat
+      when:
+        - paths_to_backup | length > 0
+        - not ansible_check_mode
+
+    - name: Write SHA-256 sidecar file
+      ansible.builtin.copy:
+        dest: "{{ backup_checksum }}"
+        content: "{{ backup_archive_stat.stat.checksum }}  {{ backup_archive | basename }}\n"
+        mode: "0640"
+      when:
+        - paths_to_backup | length > 0
+        - not ansible_check_mode
+        - backup_archive_stat.stat.exists | default(false)
+
+    - name: Print backup result
+      ansible.builtin.debug:
+        msg:
+          archive: "{{ backup_archive }}"
+          checksum_file: "{{ backup_checksum }}"
+          check_mode: "{{ ansible_check_mode }}"
+      when: paths_to_backup | length > 0
