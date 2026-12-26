@@ -1,0 +1,71 @@
+---
+- name: Read memory totals from /proc/meminfo
+  ansible.builtin.command:
+    argv:
+      - awk
+      - '/^MemTotal:/ { t=$2 } /^MemAvailable:/ { a=$2 } END { if (t>0) printf "%d", (t-a)*100/t; else print 0 }'
+      - /proc/meminfo
+  register: common_healthcheck_mem
+  changed_when: false
+  check_mode: false
+
+- name: Check failed systemd units
+  ansible.builtin.command:
+    argv:
+      - systemctl
+      - --failed
+      - --no-legend
+      - --plain
+      - --no-pager
+  register: common_healthcheck_systemd
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: ansible_facts['service_mgr'] | default('') == 'systemd'
+
+- name: Initialize mount utilization list
+  ansible.builtin.set_fact:
+    common_healthcheck_mounts: []
+
+- name: Collect mount utilization above zero bytes
+  ansible.builtin.set_fact:
+    common_healthcheck_mounts: >-
+      {{
+        common_healthcheck_mounts + [{
+          'mount': item.mount,
+          'used_percent': used_pct | int,
+          'warn': (used_pct | int) >= (disk_warn_percent | default(80) | int)
+        }]
+      }}
+  vars:
+    used_pct: "{{ (((item.size_total - item.size_available) * 100) / item.size_total) | round(0) | int }}"
+  loop: "{{ ansible_facts['mounts'] | default([]) }}"
+  loop_control:
+    label: "{{ item.mount }}"
+  when: (item.size_total | default(0)) > 0
+
+- name: Derive summary fields
+  ansible.builtin.set_fact:
+    common_healthcheck_mem_pct: "{{ common_healthcheck_mem.stdout | trim | int }}"
+    common_healthcheck_disk_warnings: "{{ common_healthcheck_mounts | selectattr('warn') | list }}"
+    common_healthcheck_failed_units: >-
+      {{
+        common_healthcheck_systemd.stdout_lines
+        | default([])
+        | reject('equalto', '')
+        | list
+        if (common_healthcheck_systemd is defined and not (common_healthcheck_systemd.skipped | default(false)))
+        else []
+      }}
+    common_healthcheck_uptime_hours: "{{ ((ansible_facts['uptime_seconds'] | default(0)) / 3600) | round(1) }}"
+
+- name: Print host healthcheck summary
+  ansible.builtin.debug:
+    msg:
+      host: "{{ inventory_hostname }}"
+      uptime_hours: "{{ common_healthcheck_uptime_hours }}"
+      mem_used_percent: "{{ common_healthcheck_mem_pct }}"
+      mem_warn: "{{ (common_healthcheck_mem_pct | int) >= (mem_warn_percent | default(85) | int) }}"
+      disk_mounts: "{{ common_healthcheck_mounts }}"
+      disk_warn_count: "{{ common_healthcheck_disk_warnings | length }}"
+      failed_systemd_units: "{{ common_healthcheck_failed_units }}"
