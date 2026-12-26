@@ -1,0 +1,49 @@
+---
+- name: Find and optionally remove aged log files
+  hosts: linux
+  gather_facts: false
+  vars:
+    cleanup_paths: "{{ log_cleanup_paths | default([]) }}"
+    retention_days: "{{ log_retention_days | default(14) | int }}"
+    do_cleanup: "{{ apply_cleanup | default(false) | bool }}"
+  tasks:
+    - name: Report when no log cleanup paths are configured
+      ansible.builtin.debug:
+        msg: "No log_cleanup_paths configured; nothing to scan."
+      when: cleanup_paths | length == 0
+
+    - name: Find log files older than retention threshold
+      ansible.builtin.find:
+        paths: "{{ cleanup_paths }}"
+        patterns:
+          - "*.log"
+          - "*.log.*"
+          - "*.gz"
+        age: "{{ retention_days }}d"
+        age_stamp: mtime
+        file_type: file
+        recurse: true
+      register: aged_logs
+      when: cleanup_paths | length > 0
+
+    - name: Show candidate log files
+      ansible.builtin.debug:
+        msg:
+          apply_cleanup: "{{ do_cleanup }}"
+          check_mode: "{{ ansible_check_mode }}"
+          retention_days: "{{ retention_days }}"
+          candidate_count: "{{ aged_logs.files | default([]) | length }}"
+          candidates: "{{ aged_logs.files | default([]) | map(attribute='path') | list }}"
+      when: cleanup_paths | length > 0
+
+    - name: Delete aged log files when explicitly enabled
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: absent
+      loop: "{{ aged_logs.files | default([]) }}"
+      loop_control:
+        label: "{{ item.path }}"
+      when:
+        - cleanup_paths | length > 0
+        - do_cleanup
+        - not ansible_check_mode
